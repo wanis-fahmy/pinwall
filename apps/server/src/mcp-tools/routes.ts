@@ -4,12 +4,7 @@ import { safeReturnTo } from '../auth/oidc/return-to.ts';
 import { resolveAuth } from '../auth/resolve.ts';
 import { publicUrl } from '../http/public-url.ts';
 import { renderConnectPage } from '../pages/mcp-connect.tsx';
-import {
-  completeConnect,
-  MAX_FLOW_CHARS,
-  MAX_RETURN_QUERY_CHARS,
-  takePendingConnect,
-} from './connect.ts';
+import { completeConnect, flowIn, MAX_RETURN_QUERY_CHARS, takePendingConnect } from './connect.ts';
 import { viewerTokenDiscovery, viewerTokenJwks } from './viewer-token.ts';
 
 /** Runtimes refetch the keys now and then; an hour keeps a rotation short. */
@@ -56,15 +51,11 @@ export function mountViewerTokens(app: Hono<AppEnv>): void {
         c.html(renderConnectPage({ kind, title: server.title, requestId }), status);
       const url = new URL(c.req.url);
       const query = url.search.replace(/^\?/, '');
-      const flow = url.searchParams.get(server.connectFlow.returnParam);
-      if (
-        query.length > MAX_RETURN_QUERY_CHARS ||
-        flow === null ||
-        flow.length === 0 ||
-        flow.length > MAX_FLOW_CHARS
-      ) {
-        return page('expired', 400);
-      }
+      const flow =
+        query.length > MAX_RETURN_QUERY_CHARS
+          ? null
+          : flowIn(url.searchParams, server.connectFlow.returnParam);
+      if (flow === null) return page('expired', 400);
       if (auth === null || auth.via !== 'session') {
         const returnTo = safeReturnTo(url.pathname + url.search, deps.config.publicOrigin);
         return c.redirect(

@@ -598,6 +598,8 @@ describe.each(dialects)('MCP tool calls on %s', (dialect) => {
       expect((await back('', viewer.cookie)).status).toBe(400);
       expect((await back('urn:flow:999', viewer.cookie)).status).toBe(410);
       expect((await back(flow, viewer.cookie, `&pad=${'x'.repeat(9000)}`)).status).toBe(400);
+      // Two flow ids: Pinwall and the endpoint might each read another.
+      expect((await back(flow, viewer.cookie, '&session_id=urn%3Aflow%3A2')).status).toBe(400);
       expect(runtime.completions).toEqual([]);
       expect((await back(flow, viewer.cookie)).status).toBe(200);
     });
@@ -664,6 +666,21 @@ describe.each(dialects)('MCP tool calls on %s', (dialect) => {
         tool: 'mcp__Linear__list_issues',
       });
       expect(await pending()).toEqual([]);
+
+      // A shown link without exactly one flow id: no Connect button, nothing kept.
+      for (const url of [
+        `${CONNECT_ORIGIN}/authorize`,
+        `${CONNECT_ORIGIN}/authorize?request_uri={flow}&request_uri=other`,
+      ]) {
+        runtime.tools.list_issues = { kind: 'connect', url };
+        const res = await call(viewer.cookie, artifact.id, {
+          version_id: versionId,
+          tool: 'mcp__Linear__list_issues',
+        });
+        expect(res.body.error.details, url).toMatchObject({ connect_url: null });
+      }
+      expect(await pending()).toEqual([]);
+      expect(logs.join('\n')).toContain('no single flow id');
 
       runtime.tools.list_issues = {
         kind: 'connect',

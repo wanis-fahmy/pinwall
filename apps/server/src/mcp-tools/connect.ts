@@ -31,19 +31,26 @@ function sealKey(secret: Buffer | null): Buffer {
 }
 
 /**
- * The server settings a kept token may be sent under: after a change to where it goes, or to
- * whom it was for, a connection under way is started again rather than sent somewhere new.
+ * The server settings a kept token may be sent under: after a change to where it goes, to whom
+ * it was for, or how flows are named, a connection under way is started again.
  */
 export function configHash(server: McpServerConfig): string {
   return createHash('sha256')
-    .update(JSON.stringify([server.url, server.audience, server.connectCompleteUrl]))
+    .update(
+      JSON.stringify([server.url, server.audience, server.connectCompleteUrl, server.connectFlow]),
+    )
     .digest('base64url');
 }
 
-/** The flow id `param` gives in the connect link `url`, or null when it has none fit to keep. */
-export function flowOfLink(url: string, param: string): string | null {
-  const flow = new URL(url).searchParams.get(param);
-  return flow !== null && flow.length > 0 && flow.length <= MAX_FLOW_CHARS ? flow : null;
+/**
+ * The flow id the query parameter `param` gives: exactly one, not empty, at most
+ * `MAX_FLOW_CHARS`. Null otherwise: with two, Pinwall and the completion endpoint could each read
+ * another one.
+ */
+export function flowIn(params: URLSearchParams, param: string): string | null {
+  const all = params.getAll(param);
+  const flow = all.length === 1 ? all[0] : undefined;
+  return flow !== undefined && flow.length > 0 && flow.length <= MAX_FLOW_CHARS ? flow : null;
 }
 
 export interface PendingConnect {

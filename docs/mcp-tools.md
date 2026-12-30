@@ -127,8 +127,15 @@ token that started it, and only Pinwall has that token. With `connect_complete_u
 Each connect link finishes with the token that started it, so two tools or two tabs connecting at
 once do not get in each other's way. A forwarded link finishes nothing: whoever comes back signed
 in as someone else has no token kept for that flow, so nothing is sent and nothing of theirs or
-the sender's is used up. A return naming no flow of the person's uses nothing up either. A token
-kept under other server settings is not sent.
+the sender's is used up. A return naming no flow of the person's, or naming one twice, uses
+nothing up either. A token kept under other server settings is not sent. A connect link without
+exactly one flow id gets no Connect button, and is logged.
+
+The flow id is in the connect link, so the person who started a flow knows it. Pinwall cannot
+tell whether the sign-in at the outside service happened in their browser: someone could forward
+their link, let another person sign in, then open the return URL themselves. The runtime must
+close that gap with a proof that only reaches the browser that signed in, and the endpoint must
+require it and pass it on. On AgentCore that is `completion_code`.
 
 The token may still be valid for calls for up to two minutes. The endpoint must use it only to
 finish the sign-in, and must not log it or the request body.
@@ -219,8 +226,8 @@ async function load() {
    `connect_origins`.
 5. Set the credential provider's return URL to Pinwall's (above), and run a small endpoint at
    `connect_complete_url` that calls `CompleteResourceTokenAuth` with the query's `session_id` as
-   the session URI and `{ userToken: token }` as the user, and answers 2xx only when that call
-   succeeds. Its role needs `bedrock-agentcore:CompleteResourceTokenAuth` and
+   the session URI, its `completion_code` as `completionCode` (refuse a return without one), and
+   `{ userToken: token }` as the user, and answers 2xx only when that call succeeds. Its role needs `bedrock-agentcore:CompleteResourceTokenAuth` and
    `secretsmanager:GetSecretValue` on the `bedrock-agentcore-identity*` secrets, since the call
    reads the credential provider's client secret. It holds no state. Reach it from Pinwall only, on a private network; a secret in its
    URL would show in access logs. Set `connect_flow` to `request_uri` and `session_id`, the
