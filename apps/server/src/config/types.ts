@@ -34,11 +34,16 @@ export interface McpServerConfig {
   connectOrigins: string[];
   /**
    * Where Pinwall finishes a viewer's connection (design §8.1): it keeps the token a call was
-   * refused with, and on `GET /viewer-tokens/return/<name>` sends it, for the person signed in,
-   * with the return URL's query. Null: the runtime finishes on its own. May carry a token in its
-   * query: never shown or logged.
+   * refused with, by the connect link's flow, and on `GET /viewer-tokens/return/<name>` sends the
+   * one of that flow, for the person signed in, with the return URL's query. Null: the runtime
+   * finishes on its own. May carry a token in its query: never shown or logged.
    */
   connectCompleteUrl: string | null;
+  /**
+   * Which query parameter of the connect link names its flow, and which of the return URL names
+   * it again (AgentCore: `request_uri` and `session_id`). Set exactly when `connectCompleteUrl` is.
+   */
+  connectFlow: { linkParam: string; returnParam: string } | null;
 }
 
 export interface Config {

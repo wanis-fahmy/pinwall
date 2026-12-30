@@ -26,7 +26,7 @@ import {
 } from '../lib/errors.ts';
 import { t } from '../lib/i18n.ts';
 import { callRuntimeTool } from '../mcp-tools/call.ts';
-import { keepPendingConnect } from '../mcp-tools/connect.ts';
+import { flowOfLink, keepPendingConnect } from '../mcp-tools/connect.ts';
 import { addGrants, allowedTool, allowedTools, hasGrant, offerFor } from '../mcp-tools/tools.ts';
 import { signViewerToken } from '../mcp-tools/viewer-token.ts';
 import { jsonBodyLimit } from './body-limit.ts';
@@ -271,16 +271,22 @@ export function registerMcpToolRoutes(api: OpenAPIHono<AppEnv>): void {
         case 'ok':
           return c.json(outcome.result as McpCallResult, 200, noStore);
         case 'auth_required': {
-          // The runtime binds the finished sign-in only with this very token (design §8.1).
-          if (tool.server.connectCompleteUrl !== null) {
+          const shown = connectUrl(outcome.url, tool.server.connectOrigins);
+          // The runtime binds the finished sign-in only with this very token (design §8.1): kept
+          // for the flow of the link the viewer is shown, and only for a link they are shown.
+          const flow =
+            shown === null || tool.server.connectFlow === null
+              ? null
+              : flowOfLink(shown, tool.server.connectFlow.linkParam);
+          if (flow !== null) {
             await keepPendingConnect(deps.db.db, deps.config.secretKey, {
               userId: user.id,
-              server: tool.server.name,
+              server: tool.server,
+              flow,
               token,
               now: deps.clock.now(),
             });
           }
-          const shown = connectUrl(outcome.url, tool.server.connectOrigins);
           throw forbidden(t('mcpTools.authRequired', { title: tool.server.title }), {
             reason: 'auth_required',
             server: tool.server.name,

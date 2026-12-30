@@ -2,6 +2,7 @@ import { McpCallResult, McpOffer } from '@pinwall/shared';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import type { UserRow } from '../../src/db/schema.ts';
 import { createShareLink } from '../../src/domain/shares.ts';
+import { PENDING_CONNECT_TTL_MS, purgeExpiredConnects } from '../../src/mcp-tools/connect.ts';
 import { viewerTokenIssuer } from '../../src/mcp-tools/viewer-token.ts';
 import { apiInit, createSignedInUser, createUserToken } from '../helpers/auth.ts';
 import { createTestContext, type TestContext } from '../helpers/context.ts';
@@ -485,100 +486,202 @@ describe.each(dialects)('MCP tool calls on %s', (dialect) => {
   });
 
   describe('finishing a connection through Pinwall', () => {
-    /** Restarts with `connect_complete_url` set, and has the viewer's call need a connection. */
-    async function withComplete() {
+    /** Restarts with `connect_complete_url` set; every call then needs a connection. */
+    async function withComplete(extra: Record<string, unknown> = {}) {
       await runtime.close();
       await ctx.close();
       await start((url) => [
         {
           name: 'Linear',
           url,
-          tools: { list_issues: 'list_issues' },
+          tools: { list_issues: 'list_issues', get_issue: 'get_issue' },
           connect_origins: [CONNECT_ORIGIN],
           connect_complete_url: runtime.completeUrl,
+          connect_flow: { link_param: 'request_uri', return_param: 'session_id' },
+          ...extra,
         },
       ]);
-      runtime.tools.list_issues = { kind: 'connect', url: `${CONNECT_ORIGIN}/authorize` };
+      runtime.tools.list_issues = {
+        kind: 'connect',
+        url: `${CONNECT_ORIGIN}/authorize?request_uri={flow}`,
+      };
+      runtime.tools.get_issue = {
+        kind: 'connect',
+        url: `${CONNECT_ORIGIN}/authorize?request_uri={flow}`,
+      };
     }
-    const RETURN = '/viewer-tokens/return/Linear?session_id=urn%3Aabc&state=s%201';
-    const back = (cookie?: string) =>
-      ctx.request(RETURN, cookie === undefined ? {} : { headers: { cookie } });
-    const pending = () => ctx.deps.db.db.selectFrom('mcp_pending_connects').selectAll().execute();
-
-    test('the token the runtime refused is kept sealed, and sent on for the person who comes back', async () => {
-      await withComplete();
-      const { viewer, artifact, versionId } = await setUp();
-      await approve(viewer.cookie, artifact.id, versionId);
-      const refused = await call(viewer.cookie, artifact.id, {
-        version_id: versionId,
-        tool: 'mcp__Linear__list_issues',
-      });
-      expect(refused.body.error.details).toMatchObject({ reason: 'auth_required' });
-      const sent = runtime.authorizations.at(-1)?.replace(/^Bearer /, '') ?? '';
-      const rows = await pending();
-      expect(rows).toHaveLength(1);
-      expect(rows[0]).toMatchObject({ user_id: viewer.user.id, server: 'Linear' });
-      expect(rows[0]?.sealed_token).not.toContain(sent.split('.')[1]);
-
-      // Signed out: sign in first, then back here.
-      const signedOut = await back();
-      expect(signedOut.status).toBe(302);
-      expect(signedOut.headers.get('location')).toContain(
-        `/signin?return_to=${encodeURIComponent(RETURN)}`,
+    /** The person's call, refused for a connection: the flow of the link they are shown. */
+    async function connectLink(
+      cookie: string,
+      id: string,
+      versionId: string,
+      tool = 'list_issues',
+    ) {
+      const res = await call(cookie, id, { version_id: versionId, tool: `mcp__Linear__${tool}` });
+      expect(res.body.error.details).toMatchObject({ reason: 'auth_required' });
+      const link = new URL(String((res.body.error.details as { connect_url: string }).connect_url));
+      return link.searchParams.get('request_uri') ?? '';
+    }
+    const back = (flow: string | null, cookie?: string, extra = '') =>
+      ctx.request(
+        `/viewer-tokens/return/Linear?${flow === null ? '' : `session_id=${encodeURIComponent(flow)}&`}completion_code=c${extra}`,
+        cookie === undefined ? {} : { headers: { cookie } },
       );
-      expect(runtime.completions).toEqual([]);
+    const pending = () => ctx.deps.db.db.selectFrom('mcp_pending_connects').selectAll().execute();
+    const finished = () => [...runtime.flows.values()].filter((f) => f.finished).length;
 
-      const done = await back(viewer.cookie);
-      expect(done.status).toBe(200);
-      expect(done.headers.get('cache-control')).toBe('no-store');
-      expect(await done.text()).toContain('Linear is connected');
-      expect(runtime.completions).toEqual([
-        { token: sent, query: 'session_id=urn%3Aabc&state=s%201' },
-      ]);
-      expect(await pending()).toEqual([]);
-
-      // Used once.
-      const again = await back(viewer.cookie);
-      expect(again.status).toBe(410);
-      expect(runtime.completions).toHaveLength(1);
-      expect(logs.join('\n')).not.toContain(sent);
-    });
-
-    test('a forwarded link finishes nothing: the person who comes back has nothing kept', async () => {
+    async function twoViewers() {
       await withComplete();
       const { owner, viewer, artifact, versionId } = await setUp();
       await approve(viewer.cookie, artifact.id, versionId);
+      await approve(owner.cookie, artifact.id, versionId);
+      return { owner, viewer, artifact, versionId };
+    }
+
+    test('the exact token that started a flow finishes it, once, for the person who comes back', async () => {
+      const { viewer, artifact, versionId } = await twoViewers();
+      const flow = await connectLink(viewer.cookie, artifact.id, versionId);
+      const rows = await pending();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ user_id: viewer.user.id, server: 'Linear', flow });
+      const started = runtime.flows.get(flow)?.token ?? '';
+      expect(rows[0]?.sealed_token).not.toContain(started.split('.')[1]);
+
+      // Signed out: sign in first, then back here; nothing is used up on the way.
+      const signedOut = await back(flow);
+      expect(signedOut.status).toBe(302);
+      expect(signedOut.headers.get('location')).toContain('/signin?return_to=');
+      expect(await pending()).toHaveLength(1);
+
+      const done = await back(flow, viewer.cookie);
+      expect(done.status).toBe(200);
+      expect(done.headers.get('cache-control')).toBe('no-store');
+      expect(await done.text()).toContain('Linear is connected');
+      expect(runtime.completions.at(-1)?.token).toBe(started);
+      expect(finished()).toBe(1);
+      expect(await pending()).toEqual([]);
+
+      expect((await back(flow, viewer.cookie)).status).toBe(410);
+      expect(runtime.completions).toHaveLength(1);
+      expect(logs.join('\n')).not.toContain(started);
+    });
+
+    test('two tools, two tabs: each link finishes with its own token, in any order', async () => {
+      const { viewer, artifact, versionId } = await twoViewers();
+      const first = await connectLink(viewer.cookie, artifact.id, versionId);
+      const second = await connectLink(viewer.cookie, artifact.id, versionId, 'get_issue');
+      expect(first).not.toBe(second);
+      expect((await back(second, viewer.cookie)).status).toBe(200);
+      expect((await back(first, viewer.cookie)).status).toBe(200);
+      expect(finished()).toBe(2);
+    });
+
+    test('a forwarded link finishes nothing, both ways, and both people can still finish their own', async () => {
+      const { owner, viewer, artifact, versionId } = await twoViewers();
+      const vera = await connectLink(viewer.cookie, artifact.id, versionId);
+      const ada = await connectLink(owner.cookie, artifact.id, versionId);
+
+      expect((await back(vera, owner.cookie)).status).toBe(410);
+      expect((await back(ada, viewer.cookie)).status).toBe(410);
+      expect(runtime.completions).toEqual([]);
+      expect(await pending()).toHaveLength(2);
+
+      expect((await back(vera, viewer.cookie)).status).toBe(200);
+      expect((await back(ada, owner.cookie)).status).toBe(200);
+      expect(finished()).toBe(2);
+    });
+
+    test('a return naming no flow, or a stale one, uses nothing up', async () => {
+      const { viewer, artifact, versionId } = await twoViewers();
+      const flow = await connectLink(viewer.cookie, artifact.id, versionId);
+      expect((await back(null, viewer.cookie)).status).toBe(400);
+      expect((await back('', viewer.cookie)).status).toBe(400);
+      expect((await back('urn:flow:999', viewer.cookie)).status).toBe(410);
+      expect((await back(flow, viewer.cookie, `&pad=${'x'.repeat(9000)}`)).status).toBe(400);
+      expect(runtime.completions).toEqual([]);
+      expect((await back(flow, viewer.cookie)).status).toBe(200);
+    });
+
+    test('two returns at once finish the flow once', async () => {
+      const { viewer, artifact, versionId } = await twoViewers();
+      const flow = await connectLink(viewer.cookie, artifact.id, versionId);
+      const answers = await Promise.all([back(flow, viewer.cookie), back(flow, viewer.cookie)]);
+      expect(answers.map((r) => r.status).sort()).toEqual([200, 410]);
+      expect(runtime.completions).toHaveLength(1);
+    });
+
+    test('expired, or kept under other settings: not sent', async () => {
+      const { viewer, artifact, versionId } = await twoViewers();
+      const flow = await connectLink(viewer.cookie, artifact.id, versionId);
+      await ctx.deps.db.db.updateTable('mcp_pending_connects').set({ expires_at: 0 }).execute();
+      expect((await back(flow, viewer.cookie)).status).toBe(410);
+
+      const again = await connectLink(viewer.cookie, artifact.id, versionId);
+      await ctx.deps.db.db.updateTable('mcp_pending_connects').set({ config: 'other' }).execute();
+      expect((await back(again, viewer.cookie)).status).toBe(410);
+      expect(runtime.completions).toEqual([]);
+    });
+
+    test('a refusal or a redirect says to start again; the redirect is not followed', async () => {
+      const { viewer, artifact, versionId } = await twoViewers();
+      runtime.completeStatus = 302;
+      const flow = await connectLink(viewer.cookie, artifact.id, versionId);
+      const res = await back(flow, viewer.cookie);
+      expect(res.status).toBe(502);
+      expect(await res.text()).toContain('could not be connected');
+      expect(runtime.completions).toHaveLength(1);
+    });
+
+    test('a completion endpoint that does not answer leaves the flow to try again', async () => {
+      await withComplete({ connect_complete_url: 'http://127.0.0.1:1/complete' });
+      const { viewer, artifact, versionId } = await setUp();
+      await approve(viewer.cookie, artifact.id, versionId);
+      const flow = await connectLink(viewer.cookie, artifact.id, versionId);
+      expect((await back(flow, viewer.cookie)).status).toBe(502);
+      expect(await pending()).toHaveLength(1);
+    });
+
+    test('a bearer token cannot finish a connection', async () => {
+      const { viewer, artifact, versionId } = await twoViewers();
+      const flow = await connectLink(viewer.cookie, artifact.id, versionId);
+      const apiToken = await createUserToken(ctx, viewer.user.id);
+      const res = await ctx.request(
+        `/viewer-tokens/return/Linear?session_id=${encodeURIComponent(flow)}`,
+        apiInit(ctx, { bearer: apiToken }),
+      );
+      expect(res.status).not.toBe(200);
+      expect(runtime.completions).toEqual([]);
+    });
+
+    test('nothing is kept for a link the viewer is not shown, and at most five per server', async () => {
+      const { viewer, artifact, versionId } = await twoViewers();
+      runtime.tools.list_issues = {
+        kind: 'connect',
+        url: 'https://evil.example/a?request_uri={flow}',
+      };
       await call(viewer.cookie, artifact.id, {
         version_id: versionId,
         tool: 'mcp__Linear__list_issues',
       });
-      const res = await back(owner.cookie);
-      expect(res.status).toBe(410);
-      expect(runtime.completions).toEqual([]);
-      // The viewer's own is untouched.
-      expect(await pending()).toHaveLength(1);
+      expect(await pending()).toEqual([]);
+
+      runtime.tools.list_issues = {
+        kind: 'connect',
+        url: `${CONNECT_ORIGIN}/authorize?request_uri={flow}`,
+      };
+      for (let i = 0; i < 7; i += 1) {
+        await connectLink(viewer.cookie, artifact.id, versionId);
+      }
+      expect(await pending()).toHaveLength(5);
     });
 
-    test('an expired token is not sent; a refused completion says to start again', async () => {
-      await withComplete();
-      const { viewer, artifact, versionId } = await setUp();
-      await approve(viewer.cookie, artifact.id, versionId);
-      const body = { version_id: versionId, tool: 'mcp__Linear__list_issues' };
-
-      await call(viewer.cookie, artifact.id, body);
-      await ctx.deps.db.db.updateTable('mcp_pending_connects').set({ expires_at: 0 }).execute();
-      expect((await back(viewer.cookie)).status).toBe(410);
-      expect(runtime.completions).toEqual([]);
-
-      await call(viewer.cookie, artifact.id, body);
-      runtime.completeStatus = 400;
-      const failed = await back(viewer.cookie);
-      expect(failed.status).toBe(502);
-      expect(await failed.text()).toContain('could not be connected');
-      expect(runtime.completions).toHaveLength(1);
+    test('expired kept tokens are swept', async () => {
+      const { viewer, artifact, versionId } = await twoViewers();
+      await connectLink(viewer.cookie, artifact.id, versionId);
+      await purgeExpiredConnects(ctx.deps.db.db, Date.now() + PENDING_CONNECT_TTL_MS + 1);
+      expect(await pending()).toEqual([]);
     });
   });
-
   test('without connect_complete_url nothing is kept and there is no return route', async () => {
     const { viewer, artifact, versionId } = await setUp();
     await approve(viewer.cookie, artifact.id, versionId);

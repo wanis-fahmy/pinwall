@@ -325,6 +325,10 @@ export interface McpPendingConnectsTable {
   user_id: string;
   /** The server's configured `name`. */
   server: string;
+  /** The connect link's flow id, as its `connect_flow.link_param` gave it. */
+  flow: string;
+  /** A hash of the server's settings it was kept under; another one is not finished. */
+  config: string;
   /** The token, sealed with `encryptString` under a key derived from the instance secret. */
   sealed_token: string;
   expires_at: number;

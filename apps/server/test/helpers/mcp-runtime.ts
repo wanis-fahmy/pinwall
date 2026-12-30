@@ -17,6 +17,7 @@ export type Claims = Record<string, unknown> & { sub: string; pinwall_tool: stri
 export type ToolBehaviour =
   | { kind: 'echo' }
   | { kind: 'error' }
+  /** `{flow}` in `url` becomes a new flow id, started by the call's token. */
   | { kind: 'connect'; url: string }
   | { kind: 'policy' }
   | { kind: 'huge' }
@@ -46,8 +47,13 @@ export interface FakeRuntime {
   completeUrl: string;
   /** Every body POSTed to `completeUrl`. */
   completions: { token: string; query: string }[];
-  /** What `completeUrl` answers; 200 by default. */
-  completeStatus: number;
+  /**
+   * What `completeUrl` answers. Null (the default) answers as AgentCore binds: 200 only for the
+   * very token that started the flow the query's `session_id` names, once; else 400.
+   */
+  completeStatus: number | null;
+  /** The flows the runtime started, by id: the token that started each, and whether it finished. */
+  flows: Map<string, { token: string; finished: boolean }>;
   close(): Promise<void>;
 }
 
@@ -116,7 +122,8 @@ export async function startFakeRuntime(o: {
     ended: [],
     completeUrl: '',
     completions: [],
-    completeStatus: 200,
+    completeStatus: null,
+    flows: new Map(),
     close: async () => {},
   };
 
@@ -125,8 +132,19 @@ export async function startFakeRuntime(o: {
       if (req.url === '/complete') {
         const chunks: Buffer[] = [];
         for await (const chunk of req) chunks.push(chunk as Buffer);
-        runtime.completions.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-        res.writeHead(runtime.completeStatus).end();
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+          token: string;
+          query: string;
+        };
+        runtime.completions.push(body);
+        if (runtime.completeStatus !== null) {
+          res.writeHead(runtime.completeStatus, { location: 'http://127.0.0.1:1/elsewhere' }).end();
+          return;
+        }
+        const flow = runtime.flows.get(new URLSearchParams(body.query).get('session_id') ?? '');
+        const binds = flow !== undefined && !flow.finished && flow.token === body.token;
+        if (binds) flow.finished = true;
+        res.writeHead(binds ? 200 : 400).end();
         return;
       }
       const authorization = req.headers.authorization ?? '';
@@ -176,15 +194,18 @@ export async function startFakeRuntime(o: {
             };
           case 'error':
             return { content: [{ type: 'text', text: 'No such issue' }], isError: true };
-          case 'connect':
+          case 'connect': {
+            const id = `urn:flow:${runtime.flows.size + 1}`;
+            runtime.flows.set(id, { token, finished: false });
             throw new UrlElicitationRequiredError([
               {
                 mode: 'url',
-                url: behaviour.url,
+                url: behaviour.url.replace('{flow}', encodeURIComponent(id)),
                 elicitationId: 'elicit-1',
                 message: 'Connect your account',
               },
             ]);
+          }
           case 'policy':
             throw new McpError(-32002, 'Not allowed by policy');
           case 'huge':

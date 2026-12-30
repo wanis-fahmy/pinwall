@@ -289,7 +289,14 @@ function graph(): Rows {
       },
     ],
     mcp_pending_connects: [
-      { user_id: user, server: 'Linear', sealed_token: 'sealed', expires_at: T },
+      {
+        user_id: user,
+        server: 'Linear',
+        flow: 'urn:flow-1',
+        config: 'hash',
+        sealed_token: 'sealed',
+        expires_at: T,
+      },
     ],
     comments: [
       comment('cmt_1', {

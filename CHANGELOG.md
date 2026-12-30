@@ -19,8 +19,8 @@ Every release of Pinwall, newest first. See the [release version policy](CONTRIB
   `PINWALL_MCP_SERVERS`; the runtime holds each viewer's own sign-in to the outside service. A
   viewer allows a page once, from a bar over the page, and can revoke it in **Settings, Connected
   pages**. Off until configured; share links never call tools. For runtimes such as AgentCore,
-  `connect_complete_url` has Pinwall finish a viewer's connection to the outside service, for the
-  person signed in only. See [MCP tools](docs/mcp-tools.md).
+  `connect_complete_url` and `connect_flow` have Pinwall finish a viewer's connection to the
+  outside service, with the token that started that very link, for the person signed in only. See [MCP tools](docs/mcp-tools.md).
 
 - **Move artifacts to another project**, with their links, versions, comments and tags kept. The
   review page's **Move to folder…** is now **Move…** and also offers your other projects. Over MCP,

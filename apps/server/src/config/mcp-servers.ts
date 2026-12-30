@@ -14,6 +14,11 @@ const MAX_BYTES = 64 * 1024;
 const required = (what: string) => (issue: { input?: unknown }) =>
   issue.input === undefined ? 'is required' : `must be ${what}`;
 
+/** A query parameter name in `connect_flow`. */
+const PARAM = /^[A-Za-z0-9_.-]{1,64}$/;
+const PARAM_ERROR =
+  'must be a query parameter name: 1 to 64 letters, digits, dots, dashes or underscores';
+
 const Entry = z.strictObject({
   name: z
     .string({ error: required('a string') })
@@ -28,6 +33,15 @@ const Entry = z.strictObject({
     .optional(),
   url: z.string({ error: required('a string') }),
   connect_complete_url: z.string({ error: 'must be a string' }).optional(),
+  connect_flow: z
+    .strictObject(
+      {
+        link_param: z.string({ error: 'must be a string' }).regex(PARAM, PARAM_ERROR),
+        return_param: z.string({ error: 'must be a string' }).regex(PARAM, PARAM_ERROR),
+      },
+      { error: 'must be an object with link_param and return_param' },
+    )
+    .optional(),
   audience: z
     .string({ error: 'must be a string' })
     .min(1, 'must not be empty')
@@ -111,6 +125,9 @@ function checkEntry(
     e.connect_complete_url === undefined
       ? undefined
       : checkUrl('connect_complete_url', e.connect_complete_url, allowHttp, problems);
+  if ((e.connect_complete_url === undefined) !== (e.connect_flow === undefined)) {
+    problems.push('connect_complete_url and connect_flow go together: set both or neither');
+  }
 
   const entries = Object.entries(e.tools);
   if (entries.length === 0) problems.push('tools must list at least one tool');
@@ -148,6 +165,10 @@ function checkEntry(
       tools: Object.fromEntries(entries),
       connectOrigins: [...new Set(origins)],
       connectCompleteUrl: complete?.href ?? null,
+      connectFlow:
+        e.connect_flow === undefined
+          ? null
+          : { linkParam: e.connect_flow.link_param, returnParam: e.connect_flow.return_param },
     },
   };
 }
