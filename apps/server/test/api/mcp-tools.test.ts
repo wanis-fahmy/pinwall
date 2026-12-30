@@ -483,6 +483,118 @@ describe.each(dialects)('MCP tool calls on %s', (dialect) => {
     }
     expect((await call(viewer.cookie, artifact.id, body)).status).toBe(429);
   });
+
+  describe('finishing a connection through Pinwall', () => {
+    /** Restarts with `connect_complete_url` set, and has the viewer's call need a connection. */
+    async function withComplete() {
+      await runtime.close();
+      await ctx.close();
+      await start((url) => [
+        {
+          name: 'Linear',
+          url,
+          tools: { list_issues: 'list_issues' },
+          connect_origins: [CONNECT_ORIGIN],
+          connect_complete_url: runtime.completeUrl,
+        },
+      ]);
+      runtime.tools.list_issues = { kind: 'connect', url: `${CONNECT_ORIGIN}/authorize` };
+    }
+    const RETURN = '/viewer-tokens/return/Linear?session_id=urn%3Aabc&state=s%201';
+    const back = (cookie?: string) =>
+      ctx.request(RETURN, cookie === undefined ? {} : { headers: { cookie } });
+    const pending = () => ctx.deps.db.db.selectFrom('mcp_pending_connects').selectAll().execute();
+
+    test('the token the runtime refused is kept sealed, and sent on for the person who comes back', async () => {
+      await withComplete();
+      const { viewer, artifact, versionId } = await setUp();
+      await approve(viewer.cookie, artifact.id, versionId);
+      const refused = await call(viewer.cookie, artifact.id, {
+        version_id: versionId,
+        tool: 'mcp__Linear__list_issues',
+      });
+      expect(refused.body.error.details).toMatchObject({ reason: 'auth_required' });
+      const sent = runtime.authorizations.at(-1)?.replace(/^Bearer /, '') ?? '';
+      const rows = await pending();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ user_id: viewer.user.id, server: 'Linear' });
+      expect(rows[0]?.sealed_token).not.toContain(sent.split('.')[1]);
+
+      // Signed out: sign in first, then back here.
+      const signedOut = await back();
+      expect(signedOut.status).toBe(302);
+      expect(signedOut.headers.get('location')).toContain(
+        `/signin?return_to=${encodeURIComponent(RETURN)}`,
+      );
+      expect(runtime.completions).toEqual([]);
+
+      const done = await back(viewer.cookie);
+      expect(done.status).toBe(200);
+      expect(done.headers.get('cache-control')).toBe('no-store');
+      expect(await done.text()).toContain('Linear is connected');
+      expect(runtime.completions).toEqual([
+        { token: sent, query: 'session_id=urn%3Aabc&state=s%201' },
+      ]);
+      expect(await pending()).toEqual([]);
+
+      // Used once.
+      const again = await back(viewer.cookie);
+      expect(again.status).toBe(410);
+      expect(runtime.completions).toHaveLength(1);
+      expect(logs.join('\n')).not.toContain(sent);
+    });
+
+    test('a forwarded link finishes nothing: the person who comes back has nothing kept', async () => {
+      await withComplete();
+      const { owner, viewer, artifact, versionId } = await setUp();
+      await approve(viewer.cookie, artifact.id, versionId);
+      await call(viewer.cookie, artifact.id, {
+        version_id: versionId,
+        tool: 'mcp__Linear__list_issues',
+      });
+      const res = await back(owner.cookie);
+      expect(res.status).toBe(410);
+      expect(runtime.completions).toEqual([]);
+      // The viewer's own is untouched.
+      expect(await pending()).toHaveLength(1);
+    });
+
+    test('an expired token is not sent; a refused completion says to start again', async () => {
+      await withComplete();
+      const { viewer, artifact, versionId } = await setUp();
+      await approve(viewer.cookie, artifact.id, versionId);
+      const body = { version_id: versionId, tool: 'mcp__Linear__list_issues' };
+
+      await call(viewer.cookie, artifact.id, body);
+      await ctx.deps.db.db.updateTable('mcp_pending_connects').set({ expires_at: 0 }).execute();
+      expect((await back(viewer.cookie)).status).toBe(410);
+      expect(runtime.completions).toEqual([]);
+
+      await call(viewer.cookie, artifact.id, body);
+      runtime.completeStatus = 400;
+      const failed = await back(viewer.cookie);
+      expect(failed.status).toBe(502);
+      expect(await failed.text()).toContain('could not be connected');
+      expect(runtime.completions).toHaveLength(1);
+    });
+  });
+
+  test('without connect_complete_url nothing is kept and there is no return route', async () => {
+    const { viewer, artifact, versionId } = await setUp();
+    await approve(viewer.cookie, artifact.id, versionId);
+    runtime.tools.list_issues = { kind: 'connect', url: `${CONNECT_ORIGIN}/authorize` };
+    await call(viewer.cookie, artifact.id, {
+      version_id: versionId,
+      tool: 'mcp__Linear__list_issues',
+    });
+    expect(await ctx.deps.db.db.selectFrom('mcp_pending_connects').selectAll().execute()).toEqual(
+      [],
+    );
+    expect(
+      (await ctx.request('/viewer-tokens/return/Linear', { headers: { cookie: viewer.cookie } }))
+        .status,
+    ).toBe(404);
+  });
 });
 
 describe('MCP tools switched off', () => {

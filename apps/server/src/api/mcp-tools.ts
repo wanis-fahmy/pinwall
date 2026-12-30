@@ -26,6 +26,7 @@ import {
 } from '../lib/errors.ts';
 import { t } from '../lib/i18n.ts';
 import { callRuntimeTool } from '../mcp-tools/call.ts';
+import { keepPendingConnect } from '../mcp-tools/connect.ts';
 import { addGrants, allowedTool, allowedTools, hasGrant, offerFor } from '../mcp-tools/tools.ts';
 import { signViewerToken } from '../mcp-tools/viewer-token.ts';
 import { jsonBodyLimit } from './body-limit.ts';
@@ -270,6 +271,15 @@ export function registerMcpToolRoutes(api: OpenAPIHono<AppEnv>): void {
         case 'ok':
           return c.json(outcome.result as McpCallResult, 200, noStore);
         case 'auth_required': {
+          // The runtime binds the finished sign-in only with this very token (design §8.1).
+          if (tool.server.connectCompleteUrl !== null) {
+            await keepPendingConnect(deps.db.db, deps.config.secretKey, {
+              userId: user.id,
+              server: tool.server.name,
+              token,
+              now: deps.clock.now(),
+            });
+          }
           const shown = connectUrl(outcome.url, tool.server.connectOrigins);
           throw forbidden(t('mcpTools.authRequired', { title: tool.server.title }), {
             reason: 'auth_required',

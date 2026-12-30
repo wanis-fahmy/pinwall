@@ -27,6 +27,7 @@ const Entry = z.strictObject({
     .max(64, 'must be at most 64 characters')
     .optional(),
   url: z.string({ error: required('a string') }),
+  connect_complete_url: z.string({ error: 'must be a string' }).optional(),
   audience: z
     .string({ error: 'must be a string' })
     .min(1, 'must not be empty')
@@ -67,30 +68,49 @@ function originOf(text: string): string | null {
   }
 }
 
+/**
+ * `text` as an absolute https URL (http with `allowHttp`) without credentials or a fragment; each
+ * problem names `field` and never repeats the URL.
+ */
+function checkUrl(
+  field: string,
+  text: string,
+  allowHttp: boolean,
+  problems: string[],
+): URL | undefined {
+  let url: URL | undefined;
+  try {
+    url = new URL(text);
+  } catch {
+    problems.push(`${field} must be an absolute https:// URL`);
+    return undefined;
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    problems.push(`${field} must be an absolute https:// URL`);
+  } else if (url.protocol === 'http:' && !allowHttp) {
+    problems.push(
+      `${field} must use https: an http: URL sends the viewer token unencrypted. ` +
+        'To allow it anyway, set PINWALL_MCP_ALLOW_HTTP=true',
+    );
+  }
+  if (url.username || url.password) {
+    problems.push(`${field} must not contain a user name or password`);
+  }
+  if (url.hash) problems.push(`${field} must not have a #fragment`);
+  return url;
+}
+
 function checkEntry(
   e: z.infer<typeof Entry>,
   allowHttp: boolean,
 ): { problems: string[]; server?: McpServerConfig } {
   const problems: string[] = [];
 
-  let url: URL | undefined;
-  try {
-    url = new URL(e.url);
-  } catch {
-    problems.push('url must be an absolute https:// URL');
-  }
-  if (url) {
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-      problems.push('url must be an absolute https:// URL');
-    } else if (url.protocol === 'http:' && !allowHttp) {
-      problems.push(
-        'url must use https: an http: URL sends the viewer token unencrypted. ' +
-          'To allow it anyway, set PINWALL_MCP_ALLOW_HTTP=true',
-      );
-    }
-    if (url.username || url.password) problems.push('url must not contain a user name or password');
-    if (url.hash) problems.push('url must not have a #fragment');
-  }
+  const url = checkUrl('url', e.url, allowHttp, problems);
+  const complete =
+    e.connect_complete_url === undefined
+      ? undefined
+      : checkUrl('connect_complete_url', e.connect_complete_url, allowHttp, problems);
 
   const entries = Object.entries(e.tools);
   if (entries.length === 0) problems.push('tools must list at least one tool');
@@ -127,6 +147,7 @@ function checkEntry(
       audience: e.audience ?? url.href,
       tools: Object.fromEntries(entries),
       connectOrigins: [...new Set(origins)],
+      connectCompleteUrl: complete?.href ?? null,
     },
   };
 }

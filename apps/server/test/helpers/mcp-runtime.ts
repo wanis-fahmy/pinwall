@@ -42,6 +42,12 @@ export interface FakeRuntime {
   sessionful: boolean;
   /** The session ids Pinwall ended with `DELETE`. */
   ended: string[];
+  /** `connect_complete_url`, `http://127.0.0.1:<port>/complete`: takes any POST. */
+  completeUrl: string;
+  /** Every body POSTed to `completeUrl`. */
+  completions: { token: string; query: string }[];
+  /** What `completeUrl` answers; 200 by default. */
+  completeStatus: number;
   close(): Promise<void>;
 }
 
@@ -108,11 +114,21 @@ export async function startFakeRuntime(o: {
     refuseAll: false,
     sessionful: false,
     ended: [],
+    completeUrl: '',
+    completions: [],
+    completeStatus: 200,
     close: async () => {},
   };
 
   const server: Server = createServer((req, res) => {
     void (async () => {
+      if (req.url === '/complete') {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk as Buffer);
+        runtime.completions.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        res.writeHead(runtime.completeStatus).end();
+        return;
+      }
       const authorization = req.headers.authorization ?? '';
       runtime.authorizations.push(authorization);
       const token = authorization.replace(/^Bearer /, '');
@@ -199,6 +215,7 @@ export async function startFakeRuntime(o: {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
   runtime.url = `http://127.0.0.1:${port}/mcp`;
+  runtime.completeUrl = `http://127.0.0.1:${port}/complete`;
   runtime.close = async () => {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));

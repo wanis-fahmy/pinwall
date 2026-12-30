@@ -32,6 +32,13 @@ export interface McpServerConfig {
   tools: Record<string, string>;
   /** Origins a connect URL may have; empty means no Connect button. */
   connectOrigins: string[];
+  /**
+   * Where Pinwall finishes a viewer's connection (design §8.1): it keeps the token a call was
+   * refused with, and on `GET /viewer-tokens/return/<name>` sends it, for the person signed in,
+   * with the return URL's query. Null: the runtime finishes on its own. May carry a token in its
+   * query: never shown or logged.
+   */
+  connectCompleteUrl: string | null;
 }
 
 export interface Config {

@@ -30,6 +30,7 @@ export interface Database {
   share_links: ShareLinksTable;
   saved_shares: SavedSharesTable;
   artifact_grants: ArtifactGrantsTable;
+  mcp_pending_connects: McpPendingConnectsTable;
   comments: CommentsTable;
   leases: LeasesTable;
   tombstones: TombstonesTable;
@@ -317,6 +318,16 @@ export interface ArtifactGrantsTable {
   /** The publisher the viewer trusted: a version by anyone else asks again. */
   publisher_id: Fixed<string>;
   created_at: Fixed<number>;
+}
+
+/** A refused viewer token kept to finish a connection (design §8.1); left out of backups. */
+export interface McpPendingConnectsTable {
+  user_id: string;
+  /** The server's configured `name`. */
+  server: string;
+  /** The token, sealed with `encryptString` under a key derived from the instance secret. */
+  sealed_token: string;
+  expires_at: number;
 }
 
 export type CommentStatus = 'open' | 'resolved';

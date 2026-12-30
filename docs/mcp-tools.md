@@ -84,7 +84,8 @@ Unset means off. Changing it takes a restart.
         "list_issues": "linear___list_issues",
         "get_issue": "linear___get_issue"
       },
-      "connect_origins": ["https://connect.gateway.example"]
+      "connect_origins": ["https://connect.gateway.example"],
+      "connect_complete_url": "https://connect-complete.example/complete"
     }
   ]
 }
@@ -98,8 +99,27 @@ Unset means off. Changing it takes a restart.
 | `audience` | The token's `aud`. Default: `url`, so each runtime gets its own audience. Servers may share an audience only at the same origin, and only when they are one runtime (targets of one gateway): a token for one is good at the other. Give separate runtimes behind one proxy their own audiences. |
 | `tools` | The allowlist: the page's tool name → the runtime's name for it. A tool not listed cannot be called. |
 | `connect_origins` | Optional. Origins of the runtime's "connect your account" links that Pinwall may show viewers (at most 10). Without them, viewers are told to connect but get no button. |
+| `connect_complete_url` | Optional. Where Pinwall finishes a viewer's connection, for runtimes that bind a sign-in only with the token that started it (see below). Same URL rules as `url`. Without it, the runtime finishes connections on its own. |
 
 A bad value stops Pinwall at startup, naming the server and the field.
+
+### Finishing a connection through Pinwall
+
+Some runtimes, AgentCore among them, bind a viewer's finished outside sign-in only with the very
+token that started it, and only Pinwall has that token. With `connect_complete_url` set:
+
+1. When a call is refused because the viewer must connect, Pinwall keeps the token it sent, sealed
+   with a key derived from `PINWALL_SECRET_KEY`, for 10 minutes, one per viewer and server, in the
+   `mcp_pending_connects` table. Backups leave that table out.
+2. Set the runtime's return URL for the outside service to
+   `<PINWALL_PUBLIC_ORIGIN>/viewer-tokens/return/<name>`.
+3. There Pinwall asks the person to sign in if they are not, takes **their** kept token, deletes
+   it, and sends `POST <connect_complete_url>` with `{"token": "…", "query": "…"}`, the return
+   URL's query as it arrived. Any 2xx means connected; the page says so, or says to start again.
+
+A forwarded connect link finishes nothing: whoever comes back signed in as someone else has no
+kept token, or one that does not match the flow, and the runtime refuses it. The endpoint gets a
+token that has already expired for calls; it should only use it to finish the sign-in.
 
 ## Declare tools in a page
 
@@ -185,6 +205,10 @@ async function load() {
 4. Add the gateway to `PINWALL_MCP_SERVERS` with the gateway's names for its tools, and the
    gateway's authorization host (`https://bedrock-agentcore.<region>.amazonaws.com`) in
    `connect_origins`.
+5. Set the credential provider's return URL to Pinwall's (above), and run a small endpoint at
+   `connect_complete_url` that calls `CompleteResourceTokenAuth` with the query's `session_id` as
+   the session URI and `{ userToken: token }` as the user. It holds no state; protect it like the
+   gateway, for example on a private network or behind a shared secret in its URL.
 
 A runtime that cannot enforce `pinwall_tool` can still be used, but a token leaked from its logs
 would then open the viewer's other tools for two minutes. Use such a runtime for read-only targets
@@ -198,3 +222,5 @@ only.
 | `tool_unavailable` | The name is in the page's tag and in the server's `tools`, and the version's publisher still has an account. |
 | `failed`, logged as `refused` | The runtime refused the token: issuer, audience, client id, or keys cached from before a secret key rotation. |
 | `failed`, logged as `unreachable` or `timeout` | The runtime's URL from the Pinwall server, and its response time. |
+| "Start again to connect" after signing in | More than 10 minutes passed, the link was used already, or another person started it. The viewer reloads the page and chooses **Connect** again. |
+| "could not be connected" | `connect_complete_url` answered other than 2xx, or could not be reached: logged as `MCP connection not finished` with the outcome. |

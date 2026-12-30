@@ -974,6 +974,7 @@ describe('PINWALL_MCP_SERVERS', () => {
           audience: 'https://gateway.example',
           tools: { list_issues: 'linear___list_issues', get_issue: 'linear___get_issue' },
           connectOrigins: ['https://bedrock-agentcore.eu-west-1.amazonaws.com'],
+          connectCompleteUrl: null,
         },
         {
           name: 'GitHub',
@@ -982,6 +983,7 @@ describe('PINWALL_MCP_SERVERS', () => {
           audience: 'https://gh.example/mcp',
           tools: { whoami: 'gh___whoami' },
           connectOrigins: [],
+          connectCompleteUrl: null,
         },
       ]);
     }
@@ -1009,10 +1011,16 @@ describe('PINWALL_MCP_SERVERS', () => {
         [server({ connect_origins: ['https://x.example/path'] })],
         /connect_origins must hold origins/,
       ],
+      [[server({ connect_complete_url: 'ftp://x' })], /connect_complete_url must be an absolute/],
       [
-        [server({ connect_complete_url: 'https://x' })],
-        /connect_complete_url is not a server field/,
+        [server({ connect_complete_url: 'http://x/complete' })],
+        /connect_complete_url must use https/,
       ],
+      [
+        [server({ connect_complete_url: 'https://u:p@x' })],
+        /connect_complete_url must not contain/,
+      ],
+      [[server({ connect_complete_url: 42 })], /connect_complete_url must be a string/],
       [[server(), server({ name: 'linear' })], /server "linear": name is used by another server/],
       [
         [
