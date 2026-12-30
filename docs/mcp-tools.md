@@ -220,7 +220,9 @@ async function load() {
 5. Set the credential provider's return URL to Pinwall's (above), and run a small endpoint at
    `connect_complete_url` that calls `CompleteResourceTokenAuth` with the query's `session_id` as
    the session URI and `{ userToken: token }` as the user, and answers 2xx only when that call
-   succeeds. It holds no state. Reach it from Pinwall only, on a private network; a secret in its
+   succeeds. Its role needs `bedrock-agentcore:CompleteResourceTokenAuth` and
+   `secretsmanager:GetSecretValue` on the `bedrock-agentcore-identity*` secrets, since the call
+   reads the credential provider's client secret. It holds no state. Reach it from Pinwall only, on a private network; a secret in its
    URL would show in access logs. Set `connect_flow` to `request_uri` and `session_id`, the
    parameters that carry the session in the connect link and in the return. Also keep return-URL
    queries out of load balancer and proxy logs.
