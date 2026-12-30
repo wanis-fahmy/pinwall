@@ -25,6 +25,7 @@ const ALL_MIGRATIONS = [
   '0006_saved_shares',
   '0007_artifact_action',
   '0010_artifact_grants',
+  '0011_mcp_pending_connects',
 ];
 
 type Rows = { [K in keyof Database]: Required<Insertable<Database[K]>>[] };
@@ -287,6 +288,16 @@ function graph(): Rows {
         created_at: T,
       },
     ],
+    mcp_pending_connects: [
+      {
+        user_id: user,
+        server: 'Linear',
+        flow: 'urn:flow-1',
+        config: 'hash',
+        sealed_token: 'sealed',
+        expires_at: T,
+      },
+    ],
     comments: [
       comment('cmt_1', {
         version_id: 'ver_1',
@@ -398,6 +409,7 @@ describe.each(dialects)('%s schema', (dialect) => {
       'share_links',
       'saved_shares',
       'artifact_grants',
+      'mcp_pending_connects',
       'comments',
       'leases',
       'tombstones',

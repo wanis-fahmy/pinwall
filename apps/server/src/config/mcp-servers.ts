@@ -14,6 +14,11 @@ const MAX_BYTES = 64 * 1024;
 const required = (what: string) => (issue: { input?: unknown }) =>
   issue.input === undefined ? 'is required' : `must be ${what}`;
 
+/** A query parameter name in `connect_flow`. */
+const PARAM = /^[A-Za-z0-9_.-]{1,64}$/;
+const PARAM_ERROR =
+  'must be a query parameter name: 1 to 64 letters, digits, dots, dashes or underscores';
+
 const Entry = z.strictObject({
   name: z
     .string({ error: required('a string') })
@@ -27,6 +32,16 @@ const Entry = z.strictObject({
     .max(64, 'must be at most 64 characters')
     .optional(),
   url: z.string({ error: required('a string') }),
+  connect_complete_url: z.string({ error: 'must be a string' }).optional(),
+  connect_flow: z
+    .strictObject(
+      {
+        link_param: z.string({ error: 'must be a string' }).regex(PARAM, PARAM_ERROR),
+        return_param: z.string({ error: 'must be a string' }).regex(PARAM, PARAM_ERROR),
+      },
+      { error: 'must be an object with link_param and return_param' },
+    )
+    .optional(),
   audience: z
     .string({ error: 'must be a string' })
     .min(1, 'must not be empty')
@@ -67,29 +82,51 @@ function originOf(text: string): string | null {
   }
 }
 
+/**
+ * `text` as an absolute https URL (http with `allowHttp`) without credentials or a fragment; each
+ * problem names `field` and never repeats the URL.
+ */
+function checkUrl(
+  field: string,
+  text: string,
+  allowHttp: boolean,
+  problems: string[],
+): URL | undefined {
+  let url: URL | undefined;
+  try {
+    url = new URL(text);
+  } catch {
+    problems.push(`${field} must be an absolute https:// URL`);
+    return undefined;
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    problems.push(`${field} must be an absolute https:// URL`);
+  } else if (url.protocol === 'http:' && !allowHttp) {
+    problems.push(
+      `${field} must use https: an http: URL sends the viewer token unencrypted. ` +
+        'To allow it anyway, set PINWALL_MCP_ALLOW_HTTP=true',
+    );
+  }
+  if (url.username || url.password) {
+    problems.push(`${field} must not contain a user name or password`);
+  }
+  if (url.hash) problems.push(`${field} must not have a #fragment`);
+  return url;
+}
+
 function checkEntry(
   e: z.infer<typeof Entry>,
   allowHttp: boolean,
 ): { problems: string[]; server?: McpServerConfig } {
   const problems: string[] = [];
 
-  let url: URL | undefined;
-  try {
-    url = new URL(e.url);
-  } catch {
-    problems.push('url must be an absolute https:// URL');
-  }
-  if (url) {
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-      problems.push('url must be an absolute https:// URL');
-    } else if (url.protocol === 'http:' && !allowHttp) {
-      problems.push(
-        'url must use https: an http: URL sends the viewer token unencrypted. ' +
-          'To allow it anyway, set PINWALL_MCP_ALLOW_HTTP=true',
-      );
-    }
-    if (url.username || url.password) problems.push('url must not contain a user name or password');
-    if (url.hash) problems.push('url must not have a #fragment');
+  const url = checkUrl('url', e.url, allowHttp, problems);
+  const complete =
+    e.connect_complete_url === undefined
+      ? undefined
+      : checkUrl('connect_complete_url', e.connect_complete_url, allowHttp, problems);
+  if ((e.connect_complete_url === undefined) !== (e.connect_flow === undefined)) {
+    problems.push('connect_complete_url and connect_flow go together: set both or neither');
   }
 
   const entries = Object.entries(e.tools);
@@ -127,6 +164,11 @@ function checkEntry(
       audience: e.audience ?? url.href,
       tools: Object.fromEntries(entries),
       connectOrigins: [...new Set(origins)],
+      connectCompleteUrl: complete?.href ?? null,
+      connectFlow:
+        e.connect_flow === undefined
+          ? null
+          : { linkParam: e.connect_flow.link_param, returnParam: e.connect_flow.return_param },
     },
   };
 }

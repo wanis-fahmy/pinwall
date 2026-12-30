@@ -87,13 +87,16 @@ export const TABLE_SINCE: Partial<Record<BackupTable, string>> = {
 };
 
 /**
- * Tables a backup leaves out on purpose: leases belong to the processes running now, the search
+ * Tables a backup leaves out on purpose: leases belong to the processes running now, MCP
+ * connections under way last ten minutes and hold tokens, the search
  * index (with SQLite's FTS5 shadow tables) is rebuilt from the restored rows, and Kysely's
  * migration bookkeeping is the target's own (the manifest lists the applied migrations).
  */
 export function isSkippedTable(name: string): boolean {
   return (
     name === 'leases' ||
+    // Ten-minute sealed tokens of connections under way: nothing to restore.
+    name === 'mcp_pending_connects' ||
     name === 'search_index' ||
     name.startsWith('search_index_') ||
     name === DEFAULT_MIGRATION_TABLE ||

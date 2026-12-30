@@ -1,4 +1,5 @@
 import type { AppDeps } from '../deps.ts';
+import { purgeExpiredConnects } from '../mcp-tools/connect.ts';
 import { startOAuth } from '../oauth/cleanup.ts';
 import { startOidc } from './oidc/job.ts';
 import { purgeExpiredSessions } from './sessions.ts';
@@ -16,6 +17,8 @@ export async function startAuth(deps: AppDeps): Promise<string | null> {
   const setupUrl = await announceSetupLink(deps);
   deps.scheduler.every('auth-cleanup', AUTH_CLEANUP_INTERVAL_MS, async () => {
     await purgeExpiredSessions(deps);
+    // MCP connections under way that lapsed, even with MCP tools since switched off.
+    await purgeExpiredConnects(deps.db.db, deps.clock.now());
   });
   startOidc(deps);
   // Hourly: expired OAuth tokens and clients idle for 30 days.

@@ -84,7 +84,9 @@ Unset means off. Changing it takes a restart.
         "list_issues": "linear___list_issues",
         "get_issue": "linear___get_issue"
       },
-      "connect_origins": ["https://connect.gateway.example"]
+      "connect_origins": ["https://connect.gateway.example"],
+      "connect_complete_url": "https://connect-complete.internal.example/complete",
+      "connect_flow": { "link_param": "request_uri", "return_param": "session_id" }
     }
   ]
 }
@@ -98,8 +100,45 @@ Unset means off. Changing it takes a restart.
 | `audience` | The token's `aud`. Default: `url`, so each runtime gets its own audience. Servers may share an audience only at the same origin, and only when they are one runtime (targets of one gateway): a token for one is good at the other. Give separate runtimes behind one proxy their own audiences. |
 | `tools` | The allowlist: the page's tool name → the runtime's name for it. A tool not listed cannot be called. |
 | `connect_origins` | Optional. Origins of the runtime's "connect your account" links that Pinwall may show viewers (at most 10). Without them, viewers are told to connect but get no button. |
+| `connect_complete_url` | Optional. Where Pinwall finishes a viewer's connection, for runtimes that bind a sign-in only with the token that started it (see below). Same URL rules as `url`. Without it, the runtime finishes connections on its own. |
+| `connect_flow` | With `connect_complete_url`, and only with it: `link_param`, the query parameter of the connect link that names its flow, and `return_param`, the one of the return URL that names it again. |
 
 A bad value stops Pinwall at startup, naming the server and the field.
+
+### Finishing a connection through Pinwall
+
+Some runtimes, AgentCore among them, bind a viewer's finished outside sign-in only with the very
+token that started it, and only Pinwall has that token. With `connect_complete_url` set:
+
+1. When a call is refused because the viewer must connect, and the connect link is one Pinwall
+   shows (its origin is in `connect_origins`), Pinwall keeps the token it sent under the link's
+   flow (`link_param`): sealed with a key derived from `PINWALL_SECRET_KEY`, for 10 minutes, at
+   most five per viewer and server, in the `mcp_pending_connects` table, with a hash of the
+   server's `url`, `audience` and `connect_complete_url`. Backups leave that table out, and an
+   hourly job deletes expired rows.
+2. Set the runtime's return URL for the outside service to
+   `<PINWALL_PUBLIC_ORIGIN>/viewer-tokens/return/<name>`.
+3. There Pinwall asks the person to sign in if they are not, takes **their** kept token for the
+   flow the return names (`return_param`), deletes it, and sends `POST <connect_complete_url>`
+   with `{"token": "…", "query": "…"}`, the return URL's query as it arrived. Any 2xx means
+   connected; the page says so, or says to start again. When the endpoint cannot be reached or
+   does not answer in 10 seconds, the token is kept, and reloading the page tries again.
+
+Each connect link finishes with the token that started it, so two tools or two tabs connecting at
+once do not get in each other's way. A forwarded link finishes nothing: whoever comes back signed
+in as someone else has no token kept for that flow, so nothing is sent and nothing of theirs or
+the sender's is used up. A return naming no flow of the person's, or naming one twice, uses
+nothing up either. A token kept under other server settings is not sent. A connect link without
+exactly one flow id gets no Connect button, and is logged.
+
+The flow id is in the connect link, so the person who started a flow knows it. Pinwall cannot
+tell whether the sign-in at the outside service happened in their browser: someone could forward
+their link, let another person sign in, then open the return URL themselves. The runtime must
+close that gap with a proof that only reaches the browser that signed in, and the endpoint must
+require it and pass it on. On AgentCore that is `completion_code`.
+
+The token may still be valid for calls for up to two minutes. The endpoint must use it only to
+finish the sign-in, and must not log it or the request body.
 
 ## Declare tools in a page
 
@@ -185,6 +224,15 @@ async function load() {
 4. Add the gateway to `PINWALL_MCP_SERVERS` with the gateway's names for its tools, and the
    gateway's authorization host (`https://bedrock-agentcore.<region>.amazonaws.com`) in
    `connect_origins`.
+5. Set the credential provider's return URL to Pinwall's (above), and run a small endpoint at
+   `connect_complete_url` that calls `CompleteResourceTokenAuth` with the query's `session_id` as
+   the session URI, its `completion_code` as `completionCode` (refuse a return without one), and
+   `{ userToken: token }` as the user, and answers 2xx only when that call succeeds. Its role needs `bedrock-agentcore:CompleteResourceTokenAuth` and
+   `secretsmanager:GetSecretValue` on the `bedrock-agentcore-identity*` secrets, since the call
+   reads the credential provider's client secret. It holds no state. Reach it from Pinwall only, on a private network; a secret in its
+   URL would show in access logs. Set `connect_flow` to `request_uri` and `session_id`, the
+   parameters that carry the session in the connect link and in the return. Also keep return-URL
+   queries out of load balancer and proxy logs.
 
 A runtime that cannot enforce `pinwall_tool` can still be used, but a token leaked from its logs
 would then open the viewer's other tools for two minutes. Use such a runtime for read-only targets
@@ -198,3 +246,5 @@ only.
 | `tool_unavailable` | The name is in the page's tag and in the server's `tools`, and the version's publisher still has an account. |
 | `failed`, logged as `refused` | The runtime refused the token: issuer, audience, client id, or keys cached from before a secret key rotation. |
 | `failed`, logged as `unreachable` or `timeout` | The runtime's URL from the Pinwall server, and its response time. |
+| "Start again to connect" after signing in | More than 10 minutes passed, the link was used already, or another person started it. The viewer reloads the page and chooses **Connect** again. If it happens every time, `connect_flow` does not name the parameters that carry the same flow id in the link and the return. |
+| "could not be connected" | `connect_complete_url` answered other than 2xx, or could not be reached: logged as `MCP connection not finished` with the outcome. |

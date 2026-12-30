@@ -26,6 +26,7 @@ import {
 } from '../lib/errors.ts';
 import { t } from '../lib/i18n.ts';
 import { callRuntimeTool } from '../mcp-tools/call.ts';
+import { flowIn, keepPendingConnect } from '../mcp-tools/connect.ts';
 import { addGrants, allowedTool, allowedTools, hasGrant, offerFor } from '../mcp-tools/tools.ts';
 import { signViewerToken } from '../mcp-tools/viewer-token.ts';
 import { jsonBodyLimit } from './body-limit.ts';
@@ -270,7 +271,30 @@ export function registerMcpToolRoutes(api: OpenAPIHono<AppEnv>): void {
         case 'ok':
           return c.json(outcome.result as McpCallResult, 200, noStore);
         case 'auth_required': {
-          const shown = connectUrl(outcome.url, tool.server.connectOrigins);
+          let shown = connectUrl(outcome.url, tool.server.connectOrigins);
+          // The runtime binds the finished sign-in only with this very token (design §8.1): kept
+          // for the flow of the link the viewer is shown, and only for a link they are shown.
+          const flow =
+            shown === null || tool.server.connectFlow === null
+              ? null
+              : flowIn(new URL(shown).searchParams, tool.server.connectFlow.linkParam);
+          if (shown !== null && tool.server.connectFlow !== null && flow === null) {
+            // The viewer could sign in at the service, then never finish: no Connect button.
+            deps.logger.warn(
+              { server: tool.server.name },
+              'MCP connect link has no single flow id: check connect_flow.link_param',
+            );
+            shown = null;
+          }
+          if (flow !== null) {
+            await keepPendingConnect(deps.db.db, deps.config.secretKey, {
+              userId: user.id,
+              server: tool.server,
+              flow,
+              token,
+              now: deps.clock.now(),
+            });
+          }
           throw forbidden(t('mcpTools.authRequired', { title: tool.server.title }), {
             reason: 'auth_required',
             server: tool.server.name,
